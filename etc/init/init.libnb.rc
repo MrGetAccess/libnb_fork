@@ -1,10 +1,18 @@
-# Enable native bridge for target executables
+# Native bridge exec path for libnb.so.
 #
 # The bridge is libnb.so: ART dlopen()s it and it loads libhoudini.so and
 # patches it in memory (README.md).  The binfmt entries below are registered
 # for the SAME property, so they follow the bridge name -- if the property in
 # device.mk changes, this has to change with it, or the standalone arm64
 # executable path stops being registered and only the JNI path keeps working.
+#
+# The two registration strings live at /etc/houdini/binfmt_misc/ and come from
+# the translator repo, not from here: they name /system/bin/houdini64 as the
+# interpreter, and that binary is the translator's.
+#
+# AOSP's own init.rc does not mount binfmt_misc, so the mount below is ours to
+# do.  It needs two SELinux permissions that the policy has to grant init --
+# see sepolicy/libnb_binfmt.te.
 on early-init
     mount binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
 

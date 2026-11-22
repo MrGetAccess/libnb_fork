@@ -144,7 +144,24 @@ in the last clause.
   binfmt entries are registered on that exact property value. Rename the
   bridge and the rc has to follow, or the standalone arm64-executable path
   silently stops being registered and only the JNI path keeps working. The
-  shipped rc is `tools/init.libnb.rc`.
+  shipped rc is `etc/init/init.libnb.rc`.
+- **The init rc needs two SELinux permissions that init does not have by
+  default.** `allow init proc:dir mounton;` to mount `binfmt_misc`, and
+  `allow init binfmt_miscfs:file w_file_perms;` to write the registration
+  strings. Without them the exec path is silently not registered **on an
+  enforcing build** — a permissive build logs the denials and carries on,
+  which is how this stays invisible until the policy is turned on. The rules
+  are in `sepolicy/libnb_binfmt.te`; AOSP's cuttlefish and goldfish carry
+  the same two lines next to their own binfmt rules.
+- **`ro.enable.native.bridge.exec=1` is inert for Houdini.** Nothing in ART
+  and nothing in the translator reads it — the translator's only properties
+  are `ro.hardware.egl` and `ro.product.device`. It is the flag AOSP's own
+  riscv bridge (berberis) gates its binfmt rc on, and it is part of the
+  translator's documented property set, so it is set for parity. Do not build
+  anything on it.
+- **Two rcs must not both write the registration.** libnb's rc replaces the
+  translator's `init.houdini.rc`; shipping both makes the second `copy` fail
+  with "File exists" on every boot.
 - **`ro.dalvik.vm.isa.arm64=x86_64` is not a mistake.** It names the *host*
   isa the translator runs on, not the guest.
 - **`FORCE_GUEST_ISA` is off by default.** The zygote path already hands the
@@ -176,6 +193,7 @@ survive next to it.
 libnb/
 ├── Android.bp                          the module that ships
 ├── CMakeLists.txt                      standalone NDK build
+├── libnb.mk                            the product-side wiring
 ├── include/
 │   ├── nativebridge.h                  ART's native-bridge contract (v8)
 │   ├── patches.h                       the patch table interface
@@ -186,10 +204,11 @@ libnb/
 │   ├── patch_engine.cpp                the patcher
 │   └── houdini_17_39885_patches.cpp    the table for THIS build
 ├── test/                               host regression tests
+├── etc/init/init.libnb.rc              the init rc for the libnb.so bridge name
+├── sepolicy/libnb_binfmt.te            the SELinux init needs to register binfmt
 └── tools/
     ├── check-patches.py                the blob must match the table
     ├── patch-houdini64-bridge.py       houdini64 must load the bridge via libnb
-    ├── init.libnb.rc                   the init rc for the libnb.so bridge name
     └── verify-on-device.sh             file vs memory at the patch sites
 ```
 
@@ -205,15 +224,24 @@ The translator itself is a separate repo:
 <https://github.com/SGNight/vendor_intel_proprietary_houdini>. Its blob is
 byte-identical to the one this table was written for.
 
-The README has the `device.mk` and `BoardConfig.mk` snippets. Three things
-must agree, and all three are easy to get half-right:
+The README has the `device.mk` and `BoardConfig.mk` snippets. The product
+side is `libnb.mk` — one `include` line from `device.mk` sets the package, the
+properties and the init rc. Three things must agree, and all three are easy to
+get half-right:
 
-1. `ro.dalvik.vm.native.bridge=libnb.so` in `device.mk`.
-2. The init rc registering the binfmt entries on that same property value.
+1. `ro.dalvik.vm.native.bridge=libnb.so`, set by `libnb.mk`.
+2. The init rc registering the binfmt entries on that same property value —
+   `etc/init/init.libnb.rc`, copied by `libnb.mk`.
 3. `houdini64`'s `DT_NEEDED` pointing at `libnb.so`, not the translator.
 
-`TARGET_NATIVE_BRIDGE_ABI := arm64-v8a` in `BoardConfig.mk` is what puts arm64
-into the framework's abilist at all — without it the apps are never offered.
+Two things are board variables and cannot be set from the product makefile, so
+they live in `BoardConfig.mk`:
+
+* `TARGET_NATIVE_BRIDGE_ABI := arm64-v8a` — what puts arm64 into the
+  framework's abilist at all. Without it the apps are never offered.
+* `BOARD_VENDOR_SEPOLICY_DIRS += <libnb>/sepolicy` — the two permissions init
+  needs to register the binfmt entries. Without them the exec path is not
+  registered on an enforcing build, and nothing says so.
 
 ## Verifying on a device
 

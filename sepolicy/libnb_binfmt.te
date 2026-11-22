@@ -1,0 +1,24 @@
+# SELinux for libnb's init rc.
+#
+# The rc mounts binfmt_misc and writes the two arm64 registration strings to
+# /proc/sys/fs/binfmt_misc/register.  Under an enforcing policy init needs two
+# permissions for that.  Without them the mount fails, the registration never
+# happens, and the standalone arm64-executable path is silently not registered
+# -- the JNI path keeps working, so the failure reads as "arm64 binaries are
+# not translated" and not as a policy problem.
+#
+# Measured on the port (2026-11-22), SELinux permissive, so both denials were
+# logged and then ignored:
+#
+#   avc:  denied  { mounton } for  comm="init" path="/proc/sys/fs/binfmt_misc"
+#         scontext=u:r:init:s0 tcontext=u:object_r:proc:s0 tclass=dir
+#   avc:  denied  { write } for  comm="init" name="register" dev="binfmt_misc"
+#         scontext=u:r:init:s0 tcontext=u:object_r:binfmt_miscfs:s0 tclass=file
+#
+# AOSP's own x86 targets carry the same two lines next to their own binfmt
+# rules: device/google/cuttlefish/shared/sepolicy/vendor/init.te and
+# device/generic/goldfish/sepolicy/vendor/init.te.
+#
+# Put this directory on BOARD_VENDOR_SEPOLICY_DIRS (BoardConfig.mk).
+allow init proc:dir mounton;
+allow init binfmt_miscfs:file w_file_perms;

@@ -90,55 +90,97 @@ that a per-site patch cannot reach.
 Copy this directory into your AOSP tree — `device/<vendor>/<device>/libnb` is
 the usual place — and copy the translator repo next to it as `houdini/`.
 
-In your `BoardConfig.mk`, so the framework offers arm64 apps at all:
+In your `device.mk`, one line:
+
+```make
+include $(LOCAL_PATH)/libnb/libnb.mk
+```
+
+In your `BoardConfig.mk`, two lines — both are board variables, so they cannot
+be set from the product makefile:
 
 ```make
 TARGET_NATIVE_BRIDGE_ABI := arm64-v8a
+BOARD_VENDOR_SEPOLICY_DIRS += $(LOCAL_PATH)/libnb/sepolicy
 ```
 
-In your `device.mk`:
+`TARGET_NATIVE_BRIDGE_ABI` is what puts arm64 into the framework's abilist at
+all: without it no arm64 app is ever offered, and nothing below matters.
+
+### What the bridge needs, and what breaks without it
+
+| | who reads it | what breaks without it |
+|---|---|---|
+| `ro.dalvik.vm.native.bridge=libnb.so` | ART, in the zygote (`AndroidRuntime.cpp:1147`) | ART dlopen()s that exact name. Anything else and there is **no bridge at all**. |
+| `ro.dalvik.vm.isa.arm64=x86_64` | the framework (`Utils.getTranslatedIsa`) | The framework does not know an arm64 app can run here, so it is **never offered**. |
+| `ro.dalvik.vm.isa.arm=x86` | the same | The same, for 32-bit arm. |
+| `ro.enable.native.bridge.exec=1` | **nobody** — not ART, not the translator | Nothing. It is the flag AOSP's own riscv bridge gates its binfmt rc on. Set for parity; the translator's only properties are `ro.hardware.egl` and `ro.product.device`. |
+| `etc/init/init.libnb.rc` | init | The **standalone arm64-executable path** is never registered. |
+| `sepolicy/libnb_binfmt.te` | SELinux | On an enforcing build init cannot mount `binfmt_misc` nor write the registration strings, so the exec path is **silently not registered**. |
+
+**Why the init script has to follow the bridge name.** There are two paths
+into the translator and they do not share code:
+
+* The **JNI path** — ART dlopen()s the bridge, the bridge loads the translator
+  and patches it. This is what an arm64 `.so` inside an app uses.
+* The **exec path** — `binfmt_misc` hands a standalone arm64 *executable* to
+  `/system/bin/houdini64`, which **links** the translator directly and never
+  calls a libnb callback.
+
+The exec path is registered by an init rc, and the translator's own rc
+registers the binfmt entries on `ro.dalvik.vm.native.bridge=libhoudini.so` —
+so the moment the bridge is renamed to `libnb.so`, that rc registers nothing.
+The exec path stops working and the JNI path carries on, which is why the
+failure looks like "arm64 binaries are not translated" and not like a config
+error. That is why libnb ships its own rc.
+
+**Why the policy rule is the one that bites.** init has to mount `binfmt_misc`
+and write the two registration strings, and under an enforcing policy it does
+not have those permissions by default. Measured on the port, permissive mode,
+so the denials were logged and then ignored:
+
+```
+avc:  denied  { mounton } for  comm="init" path="/proc/sys/fs/binfmt_misc"
+      scontext=u:r:init:s0 tcontext=u:object_r:proc:s0 tclass=dir
+avc:  denied  { write } for  comm="init" name="register" dev="binfmt_misc"
+      scontext=u:r:init:s0 tcontext=u:object_r:binfmt_miscfs:s0 tclass=file
+```
+
+A permissive build carries on; an enforcing one does not. AOSP's own x86
+targets carry the same two lines next to their binfmt rules.
+
+### The translator's own files
+
+Its packages come from the translator repo:
 
 ```make
 PRODUCT_PACKAGES += \
-    libnb \
     libhoudini \
     libtcb \
     houdini64 \
     houdini_guest_libc
 
 include $(LOCAL_PATH)/houdini/guest-libs.mk
-
-PRODUCT_SYSTEM_PROPERTIES += \
-    ro.dalvik.vm.native.bridge=libnb.so \
-    ro.dalvik.vm.isa.arm64=x86_64 \
-    ro.dalvik.vm.isa.arm=x86 \
-    ro.enable.native.bridge.exec=1
 ```
 
-`ro.dalvik.vm.native.bridge` names the file ART dlopen()s, so it becomes
-`libnb.so`. The translator's non-ELF assets go in as files, not packages:
+Its non-ELF assets go in as files, not packages — the faked guest cpuinfo the
+translator reads, and the two binfmt registration strings libnb's rc feeds to
+`/proc/sys/fs/binfmt_misc/register`:
 
 ```make
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/houdini/etc/houdini/cpuinfo.arm64.txt:$(TARGET_COPY_OUT_SYSTEM)/etc/houdini/cpuinfo.arm64.txt \
     $(LOCAL_PATH)/houdini/etc/houdini/binfmt_misc/arm64_exe:$(TARGET_COPY_OUT_SYSTEM)/etc/houdini/binfmt_misc/arm64_exe \
-    $(LOCAL_PATH)/houdini/etc/houdini/binfmt_misc/arm64_dyn:$(TARGET_COPY_OUT_SYSTEM)/etc/houdini/binfmt_misc/arm64_dyn \
-    $(LOCAL_PATH)/houdini/etc/init/init.houdini.rc:$(TARGET_COPY_OUT_SYSTEM)/etc/init/init.houdini.rc
+    $(LOCAL_PATH)/houdini/etc/houdini/binfmt_misc/arm64_dyn:$(TARGET_COPY_OUT_SYSTEM)/etc/houdini/binfmt_misc/arm64_dyn
 ```
 
-Two other things have to follow the bridge rename:
+**Do not also copy the translator's `init.houdini.rc`.** libnb's rc replaces
+it, and two rcs writing the same registration fail the second time with
+"File exists" on every boot.
 
-**The init rc.** The translator's `init.houdini.rc` registers the binfmt
-entries on `ro.dalvik.vm.native.bridge=libhoudini.so`, so with the bridge
-renamed it has to follow — otherwise the standalone arm64-executable path
-stops being registered and only the JNI path keeps working. Either change
-that one property line in your copy, or use the rc this repo ships:
+### The binfmt runner
 
-```
-tools/init.libnb.rc  ->  <your tree>/houdini/etc/init/init.houdini.rc
-```
-
-**The binfmt runner.** `/system/bin/houdini64` is the binfmt_misc interpreter
+`/system/bin/houdini64` is the binfmt_misc interpreter
 for arm64 binaries and it **links** the translator directly, so it never calls
 a libnb callback — a shim that only patched on the first callback would leave
 that path unpatched. Point it at libnb instead; the rewrite is one string in
@@ -278,13 +320,15 @@ non-zygote path — a bare `app_process`, where ART passes the **host** isa
 libnb/
 ├── Android.bp                          the module that ships
 ├── CMakeLists.txt                      standalone NDK build
+├── libnb.mk                            the product-side wiring (include from device.mk)
 ├── include/                            nativebridge.h, patches.h, log.h, nbtools/
 ├── src/                                main.cpp, patch_engine.cpp, the patch table
 ├── test/                               host regression tests
+├── etc/init/init.libnb.rc              the init rc for the libnb.so bridge name
+├── sepolicy/libnb_binfmt.te            the SELinux init needs to register binfmt
 └── tools/
     ├── check-patches.py                the blob must match the table
     ├── patch-houdini64-bridge.py       houdini64 must load the bridge via libnb
-    ├── init.libnb.rc                   the init rc for the libnb.so bridge name
     └── verify-on-device.sh             file vs memory at the patch sites
 ```
 
