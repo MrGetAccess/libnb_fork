@@ -1,9 +1,11 @@
 #!/bin/bash
 # make-bundle.sh -- assemble the hot-swap bundle.
 #
-# The bundle is what a tester receives: the shim, the files it needs, the
-# scripts that install and check it, and the documentation that says what it
-# is for.  It is a directory that becomes a tarball.
+# The bundle is what a tester receives: the binaries, the scripts that install
+# and check them, and a readme.  NOTHING ELSE.  No source: the tester is
+# hot-swapping files onto a device, not reading a program, and a bundle that
+# carries the shim's source tree invites the reader to treat the source as
+# the thing being tested instead of the binary.
 #
 # The Intel translator is NOT in the bundle by default: it is Intel's
 # proprietary binary, it is already on the device, and the installer checks
@@ -49,11 +51,12 @@ PRODUCT=aopc
 LIBNB_SO=${LIBNB_SO:-$PORT/android_17/out/target/product/$PRODUCT/system/lib64/libnb.so}
 HOUDINI_DIR=$PORT/android_17/device/aopc/aopc/houdini
 DONOR=${DONOR:-/run/media/lenovo/Dev/libhoudini/lib64/libhoudini.so}
-ANALYSIS=$PORT/docs/libhoudini/10-cpu-vendor-gate.md
+TABLE=$REPO/src/houdini_17_39885_patches.cpp
 
 [ -f "$LIBNB_SO" ] || die "$LIBNB_SO is not there -- build it first (m libnb)"
 [ -f "$HOUDINI_DIR/bin/houdini64" ] || die "$HOUDINI_DIR/bin/houdini64 is not there"
 [ -f "$HOUDINI_DIR/etc/houdini/cpuinfo.arm64.txt" ] || die "the guest cpuinfo is not there"
+[ -f "$TABLE" ] || die "the patch table is not there ($TABLE)"
 
 # The binfmt runner has to load the translator through the shim.
 python3 "$REPO/tools/patch-houdini64-bridge.py" --check "$HOUDINI_DIR/bin/houdini64" >/dev/null \
@@ -61,15 +64,13 @@ python3 "$REPO/tools/patch-houdini64-bridge.py" --check "$HOUDINI_DIR/bin/houdin
 
 STAGE="$OUT/libnb-amd-$VERSION"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/lib" "$STAGE/binfmt" "$STAGE/src" "$STAGE/docs"
+mkdir -p "$STAGE/lib" "$STAGE/binfmt"
 
 info "assembling $STAGE"
 
-# --- the scripts and the docs -------------------------------------------------
+# --- the scripts and the readme ------------------------------------------------
 cp "$HERE/install.sh" "$HERE/rollback.sh" "$HERE/verify.sh" "$HERE/collect-logs.sh" "$STAGE/"
 cp "$HERE/README.md" "$STAGE/README.md"
-cp "$HERE/RELEASE-NOTES.md" "$STAGE/RELEASE-NOTES.md"
-cp "$HERE/PORTING.md" "$STAGE/docs/PORTING.md"
 chmod +x "$STAGE"/*.sh
 
 # --- the payload --------------------------------------------------------------
@@ -88,31 +89,23 @@ else
     info "the Intel blob is NOT in the bundle (it is proprietary, and the device has it)"
 fi
 
-# --- the source, so the bundle can be read and rebuilt ------------------------
-# The bundle's root IS the shim's source tree, with the payload added next to
-# it.  The patch table therefore stays at src/houdini_*_patches.cpp, exactly
-# where it is in the repo, and the script that reads the sites out of it
-# cannot go looking in the wrong place.
-for f in Android.bp CMakeLists.txt libnb.mk LICENSE; do
-    cp "$REPO/$f" "$STAGE/$f"
-done
-cp -r "$REPO/src" "$REPO/include" "$REPO/test" "$REPO/tools" "$REPO/etc" "$REPO/sepolicy" "$STAGE/"
-# The two documents that describe the shim live in docs/, because the bundle's
-# own README.md is at the top and two files with one name is a trap.
-cp "$REPO/README.md" "$STAGE/docs/libnb-README.md"
-cp "$REPO/AGENTS.md" "$STAGE/docs/AGENTS.md"
-rm -rf "$STAGE/src/.git"
-# No Python caches in a bundle: they are build detritus, they are not the same
-# on every machine, and they make the digest of the bundle meaningless.
-find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} +
-find "$STAGE" -name '*.pyc' -delete
+# --- the patch sites, as data -------------------------------------------------
+# verify.sh has to know WHERE the patch goes, and the bundle carries no
+# source.  So the table is exported as data: one line per site, the address,
+# the stock byte and the patched byte.  The table in the repo stays the one
+# source of truth; this file is generated from it and never edited by hand.
+#
+# "{0x291357, 0x01, 0x10, ...}"  ->  "0x291357 01 10"
+grep -oE '\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' "$TABLE" \
+    | sed -E 's/\{[[:space:]]*//; s/[[:space:]]*,[[:space:]]*/ /g; s/0x([0-9a-fA-F]+)/0x\1 /g' \
+    | awk '{print $1, substr($2,3), substr($3,3)}' > "$STAGE/patch-sites.txt"
 
-# --- the analysis -------------------------------------------------------------
-if [ -f "$ANALYSIS" ]; then
-    cp "$ANALYSIS" "$STAGE/docs/cpu-vendor-gate.md"
-else
-    warn "$ANALYSIS is not there -- the bundle ships without the analysis"
-fi
+SITES_IN_TABLE=$(grep -cE '^[[:space:]]*\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' "$TABLE" || true)
+SITES_EXPORTED=$(grep -c . "$STAGE/patch-sites.txt" || true)
+[ "$SITES_IN_TABLE" = "$SITES_EXPORTED" ] \
+    || die "the table has $SITES_IN_TABLE sites but $SITES_EXPORTED were exported"
+[ "$SITES_EXPORTED" -gt 0 ] || die "no patch sites in the table"
+info "patch-sites.txt holds $SITES_EXPORTED sites"
 
 # --- the digests --------------------------------------------------------------
 # SHA256SUMS covers everything in the bundle, so the tester can check that
@@ -121,7 +114,7 @@ fi
 # machine.
 ( cd "$STAGE" && find . -type f ! -name SHA256SUMS ! -path './logs/*' -print0 | sort -z \
     | xargs -0 sha256sum > SHA256SUMS )
-info "SHA256SUMS covers $(wc -l < "$STAGE/SHA256SUMS") files"
+info "SHA256SUMS covers $(grep -c . "$STAGE/SHA256SUMS") files"
 
 rm -rf "$STAGE/logs"
 

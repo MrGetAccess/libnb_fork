@@ -10,8 +10,8 @@
 # mapping are the same bytes.  A shim that did not run cannot show it either:
 # the mapping holds the stock bytes.
 #
-# The patch sites are read from the patch table this bundle ships, so this
-# script cannot drift away from it.
+# The patch sites are read from the site list this bundle ships, so this
+# script cannot drift away from the shim's table.
 #
 # usage: ./verify.sh [--serial SERIAL]
 set -euo pipefail
@@ -40,16 +40,15 @@ export ADB_SERIAL="$SERIAL"
 
 # --- the patch sites, from the table this bundle ships -----------------------
 
-# `ls` on a glob that matches nothing exits 2, and under `set -e` that kills
-# the script before the message that says what is missing.
-TABLE=$(ls "$HERE"/src/houdini_*_patches.cpp 2>/dev/null | head -1 || true)
-[ -n "$TABLE" ] || die "no patch table in $HERE/src -- this is not a bundle"
+# The bundle carries the sites as DATA, not as the C++ table: "0x291357 01
+# 10" -- the address, the byte the stock blob has there, and the byte the
+# shim writes.  make-bundle.sh exports them from the repo's table, so they
+# cannot drift away from it.
+SITES_FILE="$HERE/patch-sites.txt"
+[ -f "$SITES_FILE" ] || die "no $SITES_FILE -- this is not a bundle"
 
-# "{0x291357, 0x01, 0x10, "pool_b_reset",  ->  "0x291357 01 10"
-SITES=$(grep -oE '\{[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*,[[:space:]]*0x[0-9a-fA-F]+' "$TABLE" \
-        | sed -E 's/\{[[:space:]]*//; s/[[:space:]]*,[[:space:]]*/ /g; s/0x([0-9a-fA-F]+)/0x\1 /g' \
-        | awk '{print $1, substr($2,3), substr($3,3)}')
-[ -n "$SITES" ] || die "no patch sites parsed from $TABLE"
+SITES=$(grep -vE '^[[:space:]]*(#|$)' "$SITES_FILE" | tr -s ' ' || true)
+[ -n "$SITES" ] || die "no patch sites in $SITES_FILE"
 
 # --- root, and WAIT for it ---------------------------------------------------
 # The reads go through /proc/<pid>/mem, which only root may open.  `adb root`
