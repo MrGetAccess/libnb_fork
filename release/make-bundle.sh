@@ -116,10 +116,14 @@ fi
 
 # --- the digests --------------------------------------------------------------
 # SHA256SUMS covers everything in the bundle, so the tester can check that
-# what arrived is what was sent.
-( cd "$STAGE" && find . -type f ! -name SHA256SUMS -print0 | sort -z \
+# what arrived is what was sent.  The logs/ directory is left out: it is
+# filled in by the scripts when they run, and its contents differ on every
+# machine.
+( cd "$STAGE" && find . -type f ! -name SHA256SUMS ! -path './logs/*' -print0 | sort -z \
     | xargs -0 sha256sum > SHA256SUMS )
 info "SHA256SUMS covers $(wc -l < "$STAGE/SHA256SUMS") files"
+
+rm -rf "$STAGE/logs"
 
 TARBALL="$OUT/libnb-amd-$VERSION.tar.gz"
 tar -czf "$TARBALL" -C "$OUT" "libnb-amd-$VERSION"

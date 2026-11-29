@@ -84,5 +84,15 @@ tail -12 "$DIR/logcat-libnb.txt" 2>/dev/null || true
 
 TARBALL="$DIR.tar.gz"
 tar -czf "$TARBALL" -C "$(dirname "$DIR")" "$(basename "$DIR")"
+
+# The boot log the installer captured on the HOST, if it is there: it holds
+# the shim's patch summary, which the device's own logcat buffer has already
+# rolled over by now.
+if [ -f "$HERE/logs/libnb-boot.log" ]; then
+    cp "$HERE/logs/libnb-boot.log" "$DIR/libnb-boot.log"
+    tar -czf "$TARBALL" -C "$(dirname "$DIR")" "$(basename "$DIR")"
+    echo "   (the host-side boot log is in there too -- it has the patch summary)"
+fi
+
 info "wrote $TARBALL"
 echo "   send that file back -- it is the whole diagnosis"
