@@ -7,6 +7,16 @@ disk keeps Intel's bytes — so the translator runs on an AMD CPU.
 
 ## Use it
 
+The one-liner, if you just want it installed:
+
+```sh
+curl -fLO https://github.com/SGNight/libnb/releases/download/v0.2.0/install-amd-root.sh
+chmod +x install-amd-root.sh
+./install-amd-root.sh     # root, remount /system, install, reboot, verify
+```
+
+Or from the bundle:
+
 ```sh
 tar xzf libnb-amd-v0.2.0.tar.gz
 cd libnb-amd-v0.2.0
@@ -15,6 +25,10 @@ cd libnb-amd-v0.2.0
 ./collect-logs.sh   # if it fails, send the tarball back
 ./rollback.sh       # undo
 ```
+
+`AMD-HANDOFF.md` is the long version: what the blocker is, the patch sites
+down to the instruction bytes, and what to do with each result. It is written
+for an agent working on the AMD machine on its own.
 
 ## In the bundle
 
