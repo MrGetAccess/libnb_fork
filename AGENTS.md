@@ -2,7 +2,7 @@
 
 `libnb` is a **native-bridge shim** for Intel Houdini 17 on Android 17 x86_64.
 ART loads it as the native bridge, it loads the real translator
-(`libhoudini.so`), patches **three bytes of it in memory**, and forwards every
+(`libhoudini.so`), patches **27 bytes of it in memory**, and forwards every
 ART callback.
 
 This file is the guide for an AI agent working in this repo. The README is the
@@ -134,9 +134,36 @@ in the last clause.
   "the patch landed but was too late". Read that log line; do not skip it.
 - **The blob on disk must be the stock blob.** The proof that the patch is
   **in memory** is that the file and the mapping disagree: the file holds
-  `01 01 02`, the mapping holds `10 10 ff`. A statically patched blob cannot
-  show that difference, and `tools/check-patches.py` fails the build if the
-  blob already carries a replacement byte.
+  `01 01 02` and the vendor bytes, the mapping holds `10 10 ff` and the
+  zeroed vendor bytes. A statically patched blob cannot show that
+  difference, and `tools/check-patches.py` fails the build if the blob
+  already carries a replacement byte.
+- **The translator compares the host CPU's vendor against "GenuineIntel" in
+  FOUR places**, and the binary has no "AuthenticAMD" in it at all. Three of
+  the four sites are wrapped in a counter whose threshold pair lives in
+  `.data` pre-initialised to 10, so the check fires on the FIRST call, and
+  the fourth one's escape hatch (the caller's argument is zero) is never
+  used. On a non-Intel CPU the CPU-feature library returns without
+  publishing its feature bitmap and the tier dispatchers above it spin
+  forever -- the translator hangs before it translates anything.
+  `src/houdini_17_39885_patches.cpp` neutralises all twelve branches by
+  writing each `jnz`'s `rel32` to zero (`jnz $+0` = the not-taken path).
+  Do not "fix" this by flipping the branch to `jz`: on INTEL the comparison
+  IS equal, so `jz` would send the Intel host down the mismatch path. Do
+  not rewrite the immediates to "AuthenticAMD" either -- that is
+  vendor-specific and breaks the port on Intel. The patch is INERT on
+  Intel, and that is measured, not assumed.
+- **A site whose expected byte equals its replacement byte can never be
+  applied.** The engine reads "the byte already carries the replacement" as
+  "already patched" and writes nothing, so the shim would report success
+  while the patch did nothing. `tools/check-patches.py` refuses such a
+  site; keep it that way.
+- **The bridge must be published only AFTER it is patched.** A thread that
+  finds the callback table pointer set may call straight into the
+  translator. Publishing it before the patch lands lets a second thread
+  use an UNPATCHED translator -- on a non-Intel host that is the
+  difference between a running translator and the translator's own vendor
+  check.
 
 ## Things that look like bugs but are not
 
@@ -247,7 +274,7 @@ they live in `BoardConfig.mk`:
 
 ```sh
 tools/verify-on-device.sh          # file vs memory at the patch sites
-adb logcat -d -s libnb             # three sites applied, pool_b_count = 0x0
+adb logcat -d -s libnb             # 27 sites applied, pool_b_count = 0x0
 ```
 
 A green build is not evidence the patch is live. The evidence is the log line

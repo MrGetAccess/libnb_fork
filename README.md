@@ -314,6 +314,9 @@ tools/verify-on-device.sh
     ok       @0x291357  file=01 (stock blob)  memory=10 (patched)
     ok       @0x2917cc  file=01 (stock blob)  memory=10 (patched)
     ok       @0x445d11  file=02 (stock blob)  memory=ff (patched)
+    ok       @0x291dc1  file=43 (stock blob)  memory=00 (patched)
+    ...
+    ok       @0x4947d8  file=04 (stock blob)  memory=00 (patched)
 ```
 
 And the shim's own log:
@@ -328,7 +331,8 @@ libnb: bridge build id 2747b95bd407148e139ca403d595f9f954561741 (Intel Houdini 1
 libnb: pool_b_reset   0x01 -> 0x10 at vaddr 0x291357 -- pool-B workspace count 1 -> 16 (the reset path)
 libnb: pool_b_init    0x01 -> 0x10 at vaddr 0x2917cc -- pool-B workspace count 1 -> 16 (the gate function)
 libnb: ring_path_test 0x02 -> 0xff at vaddr 0x445d11 -- shared-ring translation path made unreachable
-libnb: patch summary: 3 applied, 0 already present, 0 failed, 3/3 verified live
+libnb: vnd_pool_ebx   0x43 -> 0x00 at vaddr 0x291dc1 -- GenuineIntel gate (pool init, EBX): branch neutralised
+libnb: patch summary: 27 applied, 0 already present, 0 failed, 27/27 verified live
 libnb: pool_b_count   = 0x0 (expected before initialize: 0x0)
 ```
 

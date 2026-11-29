@@ -110,10 +110,6 @@ inline const ElfW(Phdr)* SegmentFor(const ModuleView& view, uint32_t vaddr) {
   return nullptr;
 }
 
-inline uintptr_t PageDown(uintptr_t v) {
-  return v & ~static_cast<uintptr_t>(0xFFF);
-}
-
 // The GNU build id of the module, as a lowercase hex string.
 // Empty when the module has no build-id note.
 inline std::string ModuleBuildId(const ModuleView& view) {

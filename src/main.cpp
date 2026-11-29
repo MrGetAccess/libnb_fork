@@ -80,10 +80,15 @@ namespace {
 void* g_handle = nullptr;
 NativeBridgeCallbacks* g_cb = nullptr;
 void* g_base = nullptr;
-bool g_patched = false;
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // The real bridge, loaded and patched.  Idempotent.
+//
+// g_cb is published only AFTER the patch has landed.  A thread that finds it
+// non-null on the fast path below therefore knows the translator is already
+// patched -- publishing it first would let a second thread call into an
+// UNPATCHED translator, and on a non-Intel host that is the difference
+// between a running translator and the translator's own vendor check.
 bool RealBridge() {
   if (g_cb != nullptr) return true;
 
@@ -113,29 +118,35 @@ bool RealBridge() {
       return false;
     }
 
-    g_cb = reinterpret_cast<NativeBridgeCallbacks*>(dlsym(g_handle, "NativeBridgeItf"));
-    if (g_cb == nullptr) {
+    NativeBridgeCallbacks* cb =
+        reinterpret_cast<NativeBridgeCallbacks*>(dlsym(g_handle, "NativeBridgeItf"));
+    if (cb == nullptr) {
       error_print("%s does not export NativeBridgeItf", REAL_BRIDGE_PATH);
       pthread_mutex_unlock(&g_lock);
       return false;
     }
 
+    void* base = nullptr;
     Dl_info info{};
-    if (dladdr(reinterpret_cast<void*>(g_cb), &info) != 0 && info.dli_fbase != nullptr) {
-      g_base = info.dli_fbase;
+    if (dladdr(reinterpret_cast<void*>(cb), &info) != 0 && info.dli_fbase != nullptr) {
+      base = info.dli_fbase;
     }
 
     info_print("real bridge %s loaded, NativeBridgeItf version %u", REAL_BRIDGE_PATH,
-               g_cb->version);
+               cb->version);
 
-    if (g_base != nullptr) {
-      libnb::ApplyBridgePatches(g_base);
-      libnb::LogBridgeDiagnostics(g_base);
-      g_patched = true;
+    if (base != nullptr) {
+      libnb::ApplyBridgePatches(base);
+      libnb::LogBridgeDiagnostics(base);
+      g_base = base;
     } else {
       warn_print("could not locate the load base of %s -- the bridge is NOT patched",
                  REAL_BRIDGE_PATH);
     }
+
+    // Published last: from here on another thread may call the bridge, and it
+    // has to be the patched one.
+    g_cb = cb;
   }
   pthread_mutex_unlock(&g_lock);
   return g_cb != nullptr;
@@ -286,7 +297,6 @@ __attribute__((destructor)) void on_dlclose() {
     g_handle = nullptr;
     g_cb = nullptr;
     g_base = nullptr;
-    g_patched = false;
   }
 }
 

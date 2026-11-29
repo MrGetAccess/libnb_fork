@@ -40,8 +40,27 @@ if [ -z "$SITES" ]; then
     exit 1
 fi
 
-adb root >/dev/null 2>&1 || true
 adb wait-for-device
+
+# The reads below go through /proc/<pid>/mem, which only root may open.  And
+# `adb root` RESTARTS adbd: a command sent before that finishes runs as the
+# shell user and fails quietly, which would turn every patch site into a
+# MISMATCH and look like a broken patch.  Wait for the root shell to answer.
+ensure_root() {
+    if adb shell 'id -u' 2>/dev/null | tr -d '\r' | grep -q '^0$'; then
+        return 0
+    fi
+    adb root >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 1
+        if adb shell 'id -u' 2>/dev/null | tr -d '\r' | grep -q '^0$'; then
+            return 0
+        fi
+    done
+    echo "!! no root shell on the device -- /proc/<pid>/mem cannot be read" >&2
+    exit 1
+}
+ensure_root
 
 echo "== the bridge property =="
 PROP=$(adb shell 'getprop ro.dalvik.vm.native.bridge' | tr -d '\r')
@@ -101,7 +120,21 @@ if [ "$CHECKED" -ne "$EXPECTED" ]; then
 fi
 
 echo "== libnb's own log =="
-adb shell 'logcat -d -s libnb:* 2>/dev/null | tail -25' | tr -d '\r'
+# The shim logs its patch summary from its constructor, which runs while the
+# ZYGOTE starts -- at boot.  logcat's main buffer on this device is 256 KiB
+# and the boot fills it within a couple of minutes, so the summary is often
+# gone by the time a human runs this script.  That is why the file-vs-memory
+# comparison above, and not this log, is the evidence.
+LIBNB_LOG=$(mktemp)
+adb shell 'logcat -b all -d -s libnb:* 2>/dev/null' > "$LIBNB_LOG" 2>/dev/null || true
+if grep -q 'patch summary' "$LIBNB_LOG" 2>/dev/null; then
+    grep -E 'real bridge|bridge build id|patch summary|pool_b_count' "$LIBNB_LOG" | tail -10
+else
+    echo "   (the shim's boot-time log has already been overwritten by logcat's"
+    echo "    ring buffer -- the file-vs-memory comparison above is the evidence)"
+fi
+tail -5 "$LIBNB_LOG" 2>/dev/null || true
+rm -f "$LIBNB_LOG"
 
 if [ "$OK" = "1" ]; then
     echo "OK: libnb is the bridge and the patch is in memory only"

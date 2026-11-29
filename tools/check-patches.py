@@ -16,7 +16,13 @@ still hold the byte the table says the unpatched build has there.  A new Intel
 blob fails here, at build time, with a message that says what to do.
 
 The check also verifies the GNU build id of the blob against the one the table
-was derived from.
+was derived from, and it resolves every vaddr through the blob's program
+headers, so the check does not quietly assume that a vaddr is also a file
+offset.
+
+A site whose expected byte is the same as its replacement byte is refused:
+the engine would read that as "already patched", write nothing, and report
+success.
 
 Defaults are the layout of a tree where the blob comes from
 https://github.com/SGNight/vendor_intel_proprietary_houdini :
@@ -69,20 +75,48 @@ def default_table():
     return tables[0] if len(tables) == 1 else None
 
 
-def elf_build_id(data):
-    """The GNU build id of an ELF64 little-endian object, as a hex string."""
+def program_headers(data):
+    """The program headers of an ELF64 little-endian object.
+
+    Each entry is (p_type, p_offset, p_vaddr, p_filesz, p_memsz).
+    """
     if len(data) < 64 or data[:4] != b'\x7fELF':
-        return ''
+        return []
     e_phoff, = struct.unpack_from('<Q', data, 32)
     e_phentsize, e_phnum = struct.unpack_from('<HH', data, 54)
+    out = []
     for i in range(e_phnum):
         off = e_phoff + i * e_phentsize
         if off + 56 > len(data):
             break
         p_type, = struct.unpack_from('<I', data, off)
+        p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz = struct.unpack_from('<QQQQQ', data, off + 8)
+        out.append((p_type, p_offset, p_vaddr, p_filesz, p_memsz))
+    return out
+
+
+def vaddr_to_offset(phdrs, vaddr):
+    """The file offset of a virtual address, or None if it is not in the file.
+
+    The table gives VIRTUAL addresses.  In this image the first LOAD segment
+    starts at vaddr 0, so a vaddr happens to be a file offset as well -- but
+    that is a property of THIS blob, not of the format, and a new Intel build
+    may not have it.  Resolving the address the way the loader does is what
+    keeps this check honest.
+    """
+    for p_type, p_offset, p_vaddr, p_filesz, _p_memsz in phdrs:
+        if p_type != 1:  # PT_LOAD
+            continue
+        if p_vaddr <= vaddr < p_vaddr + p_filesz:
+            return p_offset + (vaddr - p_vaddr)
+    return None
+
+
+def elf_build_id(data):
+    """The GNU build id of an ELF64 little-endian object, as a hex string."""
+    for p_type, p_offset, _p_vaddr, p_filesz, _p_memsz in program_headers(data):
         if p_type != 4:  # PT_NOTE
             continue
-        p_offset, p_filesz = struct.unpack_from('<QQ', data, off + 8)
         note = data[p_offset:p_offset + p_filesz]
         pos = 0
         while pos + 12 <= len(note):
@@ -137,15 +171,32 @@ def main():
         return 1
 
     bad = 0
+    phdrs = program_headers(data)
     for off, expect, replace, name in sites:
         o = int(off, 16)
         e = int(expect, 16)
         r = int(replace, 16)
-        if o >= len(data):
+        if e == r:
+            # The engine reads "the byte already carries the replacement" as
+            # "already patched" and writes nothing.  A site whose expected byte
+            # IS its replacement would therefore never be applied, and the
+            # shim would report success while the patch did nothing.
+            print(f'!! {name}: vaddr {off} has the same expected and replacement byte '
+                  f'({expect}) -- the patch could never be applied',
+                  file=sys.stderr)
+            bad += 1
+            continue
+        foff = vaddr_to_offset(phdrs, o)
+        if foff is None:
+            print(f'!! {name}: vaddr {off} is in no loaded segment of the blob',
+                  file=sys.stderr)
+            bad += 1
+            continue
+        if foff >= len(data):
             print(f'!! {name}: vaddr {off} is past the end of the blob', file=sys.stderr)
             bad += 1
             continue
-        got = data[o]
+        got = data[foff]
         if got == e:
             print(f'  ok      {name:<14} {off} holds {expect} (the unpatched build)')
         elif got == r:
