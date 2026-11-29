@@ -120,5 +120,7 @@ Two host requirements the translator itself imposes:
 
 ## The commit
 
-The shim's source for this release is the branch
-`feature/amd-cpu-vendor-gate` in <https://github.com/SGNight/libnb>.
+The shim's source for this release is the tag **`v0.2.0`** in
+<https://github.com/SGNight/libnb> (branch `feature/amd-cpu-vendor-gate`).
+The hot-swap bundle is attached to this release as
+`libnb-amd-v0.2.0.tar.gz`.
