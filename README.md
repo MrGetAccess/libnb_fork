@@ -2,7 +2,7 @@
 
 `libnb` is the native bridge ART loads on an x86_64 Android 17 device that
 runs ARM64 apps through Intel Houdini. It loads the real translator
-(`libhoudini.so`), patches **three bytes of it in memory**, and forwards every
+(`libhoudini.so`), patches **27 bytes of it in memory**, and forwards every
 ART callback to it.
 
 ```
@@ -39,9 +39,13 @@ Every byte in a Houdini image moves between releases, so **a table from
 another build must never be reused here**. `tools/check-patches.py` fails if
 the blob and the table disagree.
 
-## The three patches
+## The patches
 
-All three are single bytes in `.text`, at the vaddr == file offset of the
+There are two groups. The **first three** are what makes the games run at
+all on an Intel host; the **other 24** remove the translator's Intel-only
+CPU gate, so the same blob also runs on an AMD APU.
+
+All 27 are single bytes in `.text`, at the vaddr == file offset of the
 first LOAD segment (the engine does not rely on that: it resolves vaddrs
 through the module's program headers).
 
@@ -50,6 +54,7 @@ through the module's program headers).
 | 1 | `0x291357` | `01` → `10` | pool-B workspace count, reset path: 1 → 16 |
 | 2 | `0x2917cc` | `01` → `10` | pool-B workspace count, gate function: 1 → 16 |
 | 3 | `0x445d11` | `02` → `ff` | shared-ring translation path made unreachable |
+| 4–27 | `0x291dc1` … `0x4947d8` | → `00` | the four `"GenuineIntel"` gates: each branch's `rel32` zeroed |
 
 **1 + 2 — the pool-B workspace deadlock.** Houdini translates guest code in a
 *workspace* taken from a free-list bitmap. Pool A holds the translator's
@@ -69,8 +74,8 @@ Houdini decides between translating **inline** and handing the request to a
 shared "contexts ring", gated by one global counter:
 
 ```
-0x445d0b  83 3d 5a e9 22 00 02   cmp dword [0x67466c], 2
-0x445d12  0f 83 c6 09 00 00      jae 0x4466de      ; -> ring consumer
+0x445d0b  83 3d 5a e9 22 00 00 02   cmp dword [0x67466c], 2
+0x445d12  0f 83 c6 09 00 00         jae 0x4466de      ; -> ring consumer
 ```
 
 The counter starts at 1, and six direct stores plus one **indirect** writer
@@ -84,6 +89,49 @@ of the `cmp` is a sign-extended byte, so changing it from `02` to `ff`
 compares against −1: `jae` is then taken only when the counter is
 `>= 0xffffffff`, i.e. never. One byte, and it also covers the indirect writer
 that a per-site patch cannot reach.
+
+**4–27 — the `"GenuineIntel"` gate.** The translator compares the host CPU's
+vendor string against `"GenuineIntel"` in **four** places, and the binary
+contains no `"AuthenticAMD"` at all — no constant, no string. There is no AMD
+branch and no unknown-vendor branch.
+
+```
+cpuid                     ; leaf 0: EBX/ECX/EDX = the vendor string
+cmp  ebx, 0x756E6547      ; "Genu"
+jne  <mismatch>           ; <- one branch per register
+cmp  edx, 0x49656E69      ; "ineI"
+jne  <mismatch>
+cmp  ecx, 0x6C65746E      ; "ntel"
+jne  <mismatch>
+```
+
+Three of the four sites are wrapped in a counter whose threshold pair lives
+in `.data` **pre-initialised to 10**, so the check runs on the **first**
+call, not eventually. On a non-Intel CPU:
+
+* the **CPU-feature library** returns without publishing its feature bitmap,
+  and the two tier dispatchers above it **spin forever** — the translator
+  hangs at init and never translates a block;
+* the **translation dispatcher** reports an error and enters a trap that ends
+  in a jump to itself;
+* the two **pool initialisers** report an error and return early, leaving the
+  pools uninitialised.
+
+The patch writes the `rel32` of each of the twelve branches to **zero**:
+`jnz $+0` jumps to the instruction immediately after it, which is exactly
+where the not-taken path goes, so the branch becomes a no-op and the
+comparison stops deciding anything. Only the non-zero displacement bytes are
+written, so each branch costs two single-byte edits — 24 bytes for the whole
+gate.
+
+**On an Intel host these 24 bytes are inert**: the comparison already
+matches there, so the branch was never taken, and the flags after the third
+`cmp` are the same either way. They exist for the AMD APU case only, and they
+change nothing about an Intel run.
+
+The full analysis — the census, the four sites, and the offline verification
+against the pristine donor — is in `docs/libhoudini/10-cpu-vendor-gate.md` in
+the port's tree.
 
 ## Adding it to your tree
 
