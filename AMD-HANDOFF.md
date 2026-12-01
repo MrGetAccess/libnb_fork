@@ -157,16 +157,26 @@ pre-initialised to 10, and the test is `++counter > threshold` → `11 > 10`.
 
 ### The four sites and what each does on a non-Intel CPU
 
-| # | function | what it is | on a non-Intel CPU |
+| # | function | what it is | on a non-Intel CPU (re-read from IDA 9.5) |
 |---|---|---|---|
-| 1 | `sub_291CF0` @ `0x291CF0` | pool / CPU bring-up | reports an error, then **returns early** — the pool work is skipped |
-| 2 | `sub_292B40` @ `0x292B40` | per-CPU pool init, once per core | reports an error, then **returns early** — that core's pool is not initialised |
-| 3 | `sub_445B70` @ `0x445B70` | **the translation dispatcher** — the hot path | reports an error, then ends in a jump to itself: fatal error and an infinite spin |
-| 4 | `sub_4946B1` @ `0x4946B1` | the CPU-feature library that feeds the translator's capability tier | returns **without publishing the feature bitmap**, so its caller spins forever |
+| 1 | `sub_291CF0` @ `0x291CF0` | pool / CPU bring-up | mismatch handler `0x292008`: builds the error, logs it (`sub_47B050`), then **falls into the next function** — the pool is never brought up |
+| 2 | `sub_292B40` @ `0x292B40` | per-CPU pool init, once per core | mismatch handler `0x292E29`: logs the error, then **retries the next CPU** (`mov edi, 4…7` / `call sub_292B40`) — every core reports the error and no pool is initialised |
+| 3 | `sub_445B70` @ `0x445B70` | **the translation dispatcher** — the hot path | mismatch handler `0x4466ED`: logs the error, then `sub_D9F80` — **fatal** |
+| 4 | `sub_4946B1` @ `0x4946B1` | the CPU-feature library that feeds the translator's capability tier | **the compares never run on the shipped path** (see below) |
 
-Site 4 is the one that bites first. It publishes into `xmmword_9F9C90` (`.bss`)
-on the success path only; the mismatch path writes a *different* global and
-returns. Its caller is a spin loop:
+Site 4's three compares are reached only through the escape hatch being
+*closed*: the caller copies its first argument into `ebp` (`mov ebp, eax` at
+`0x494756`) and the guard is `test ebp, ebp` / `je 0x4947DB`, so a zero
+argument skips the compares entirely. The live caller is the wrapper
+`sub_495461` (`xor eax, eax` at `0x495466`), which passes **zero** — so on
+the shipped path the vendor string at that site is never compared. The only
+wrapper that passes **one** (`0x49469F`) has **no callers at all**, by code
+or by pointer. That is why the byte at `0x4947AF` is kept anyway: the compare
+is dead today, not absent.
+
+If that dead path is ever taken, the mismatch handler at `0x494CD4` publishes
+an **empty** feature bitmap into `xmmword_9F9C80` and returns 0 — it never
+writes `xmmword_9F9C90`, which is the global the caller waits for:
 
 ```asm
 0x43E639  lea  rcx, xmmword_9F9C90
@@ -179,9 +189,10 @@ returns. Its caller is a spin loop:
 
 and the wait is doubled and nested — the feature bitmap, then the capability
 *tier* (`dword_9F9C00`), which selects one of eleven code-generation
-strategies. Neither is ever written on a non-Intel CPU, so the translator
-**hangs in CPU-feature detection before translating a single block**. It is
-not a crash; it is a 100 %-CPU spin.
+strategies. Neither is written on that path, so the translator would **hang in
+CPU-feature detection before translating a single block**: not a crash, a
+100 %-CPU spin. On the shipped path this does not happen — the escape hatch
+is taken and the bitmap is published normally.
 
 ### Everything else in the blob is vendor-neutral
 
@@ -201,10 +212,29 @@ Measured, not assumed — this is why removing the gate is worth doing:
 * the **ISA floor** is a feature question, not a vendor question: SSE4.2,
   SSSE3, MOVBE and POPCNT are used unconditionally, and this AMD 5625U has
   all four (`ssse3 sse4_1 sse4_2 movbe popcnt` in `flags`), plus `bmi1 bmi2`.
-* the blob refuses to run when CPUID leaf 1 ECX bit 30 (hypervisor) is set —
-  bare metal only. This machine is bare metal.
+* **there is no hypervisor-bit refusal.** An earlier version of this
+  document claimed the blob refuses to run when CPUID leaf 1 ECX bit 30 is
+  set. That was wrong twice over: bit 30 is `RDRAND`, the hypervisor bit is
+  bit 15, and a sweep of the whole `.text` for a test against `0x8000`
+  finds **nothing** — the translator does not care whether it is virtualised.
+* **the CPU-feature library is a feature engine, not a vendor check.** It
+  demands about ninety host features one at a time (`sub_496244`), each one
+  looked up in a 92-entry table at `0x9F9CB0` (`sub_4961E8`); the entry
+  holds the bit the feature occupies in the published bitmap, and the entry
+  that has no bit — id 32, `KNCNI`, Intel's Knights Corner — is the only one
+  that can fail a demand. Nothing else in the table is refused, and id 32 is
+  never demanded, so **the feature chain cannot fail on AMD**. It reads
+  leaves 1, 7, `0x80000001`, `0x80000008`, `0x14`, `0x19` and `0x24` —
+  the AMD-extended leaves are read on purpose.
+* **Intel left an escape hatch for exactly this:** the library reads the
+  environment variable **`INTEL_ISA_DISABLE`** (`0x494BC3`) and accepts a
+  comma-separated list of feature names to switch off. That is a way to take
+  an ISA feature away from the translator **without patching a byte** — try
+  it before reaching for a patch if the translator refuses a feature.
 
-**So the vendor string is the only thing standing in the way.**
+**So the vendor string is the only thing standing in the way — and if the
+translator still refuses after the patch lands, it is not the vendor string
+any more.**
 
 ---
 
@@ -412,6 +442,35 @@ Collect `logcat -b all -v threadtime` and `dmesg` and look for:
   CPU-feature detection (`xmmword_9F9C90` never published). Check whether the
   patch summary really said `7 applied` — if it did, the spin has another
   cause and the feature library's success path needs a look.
+
+**Read the translator's own state, not just its log.** These four globals
+answer "where did it stop" in one shot, and they are all in the translator's
+own `.bss`:
+
+| address | what it is | a healthy run |
+|---|---|---|
+| `0x87AEDC` | pool-B workspace count | `0x10` (the patched value) |
+| `0x67466C` | the translation-mode counter | `1` |
+| `0x9F9C90` | the published CPU-feature bitmap | non-zero |
+| `0x9F9C00` | the capability tier | non-zero |
+
+A zero `0x9F9C90` with a zero `0x9F9C00` means the feature library never
+finished; a non-zero `0x9F9C90` with a zero `0x67466C` means it finished and
+the problem is the mode switch; `0x87AEDC` still at `1` means the pool
+initialiser ran before the patch, or not at all.
+
+**Do not chase `0x10002` in the binary.** That constant appears five times in
+the code generator (it is a guest-code offset: `add r8, 10002h` next to
+`add rdx, 10000h`), and it is **not** the translator's error code. The
+`0x00010002` in the log line is the translator's own numbering, and its
+strings are encrypted, so it cannot be matched to a source line statically —
+it has to be read off a live run.
+
+**Before patching anything else, try the lever Intel left:**
+`INTEL_ISA_DISABLE` is read by the feature library at `0x494BC3` and takes
+a comma-separated list of feature names (`avx512f`, `avx2`, …). Setting it
+for the game process removes that ISA feature from the translator's feature
+set without touching the binary.
 
 ### Step 6 — prove translation actually works
 

@@ -170,6 +170,10 @@ const PatchSite kHoudini17Sites[] = {
     // vendor check, and each one's target is the instruction the check falls
     // through to.  Making the branch unconditional (0x76/0x74 -> 0xeb) skips
     // the check and leaves the target where it was.
+    // vnd_feat_guard is belt and braces: its caller passes zero, and the
+    // guard's own escape hatch (test ebp, ebp / je) skips the compares on
+    // that path, so those three compares are dead code today -- but the
+    // wrapper that passes one still exists, so the byte stays.
     {0x00291d91, 0x76, 0xeb, "vnd_pool_guard",
      "GenuineIntel gate (pool init): the check is skipped"},
     {0x00292b67, 0x76, 0xeb, "vnd_cpu_guard",
