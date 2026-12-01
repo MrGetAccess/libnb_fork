@@ -120,7 +120,7 @@ The whole idea, and why it is done this way:
   alone instead of being corrupted.
 
 The release bundle (binaries + scripts) is at
-<https://github.com/SGNight/libnb/releases/tag/v0.2.0>.
+<https://github.com/SGNight/libnb/releases/tag/v0.3.0>.
 
 ---
 
@@ -348,17 +348,17 @@ format. Resolve through the program headers if you write a new tool.
 ### Step 1 — get the one file you need
 
 ```sh
-curl -fLO https://github.com/SGNight/libnb/releases/download/v0.2.0/install-amd-root.sh
-curl -fLO https://github.com/SGNight/libnb/releases/download/v0.2.0/libnb-amd-v0.2.0.tar.gz
+curl -fLO https://github.com/SGNight/libnb/releases/download/v0.3.0/install-amd-root.sh
+curl -fLO https://github.com/SGNight/libnb/releases/download/v0.3.0/libnb-amd-v0.3.0.tar.gz
 ```
 
 Or download them from the release page by hand:
-<https://github.com/SGNight/libnb/releases/tag/v0.2.0>
+<https://github.com/SGNight/libnb/releases/tag/v0.3.0>
 
 Check the tarball:
 
 ```sh
-sha256sum libnb-amd-v0.2.0.tar.gz
+sha256sum libnb-amd-v0.3.0.tar.gz
 # 1f7e4b1a0e58e68b73d15521923b0d28b4c2a1b0a704d901061d2988b106b559
 ```
 
@@ -565,7 +565,7 @@ proves nothing. That is exactly what happened the first time.
 | the patch engine | `src/patch_engine.cpp` |
 | the shim (dlopen, patch, forward) | `src/main.cpp` |
 | the offline gate that checks the table against a blob | `tools/check-patches.py` |
-| the release (binaries + scripts) | <https://github.com/SGNight/libnb/releases/tag/v0.2.0> |
+| the release (binaries + scripts) | <https://github.com/SGNight/libnb/releases/tag/v0.3.0> |
 | the full written analysis | the port's `docs/libhoudini/10-cpu-vendor-gate.md` |
 | the IDA 9.4 scripts and raw output | `/run/media/lenovo/Dev/libhoudini/cpu-vendor-gate/` (reference machine) |
 

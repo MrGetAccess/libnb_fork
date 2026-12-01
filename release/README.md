@@ -19,8 +19,8 @@ No rebuild, no reflash: the bundle hot-swaps the files into a running
 ## Install
 
 ```sh
-tar xzf libnb-amd-v0.2.0.tar.gz
-cd libnb-amd-v0.2.0
+tar xzf libnb-amd-v0.3.0.tar.gz
+cd libnb-amd-v0.3.0
 ./install.sh
 ```
 

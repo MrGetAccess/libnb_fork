@@ -18,7 +18,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$HERE")"
 
-VERSION=v0.2.0
+VERSION=v0.3.0
 OUT=""
 PORT=""
 WITH_BLOB=0
