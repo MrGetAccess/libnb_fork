@@ -8,7 +8,7 @@
 #
 #   ./install-amd-root.sh
 #   ./install-amd-root.sh --serial 192.168.1.10:5555
-#   ./install-amd-root.sh --tarball ./libnb-amd-v0.2.0.tar.gz --no-reboot
+#   ./install-amd-root.sh --tarball ./libnb-amd-v0.3.0.tar.gz --no-reboot
 #
 # What it does, in order:
 #
@@ -35,8 +35,8 @@
 #                              [--no-reboot] [--no-verify] [--keep-rw] [--work DIR]
 set -euo pipefail
 
-RELEASE_URL="https://github.com/SGNight/libnb/releases/download/v0.2.0/libnb-amd-v0.2.0.tar.gz"
-RELEASE_SHA="1f7e4b1a0e58e68b73d15521923b0d28b4c2a1b0a704d901061d2988b106b559"
+RELEASE_URL="https://github.com/SGNight/libnb/releases/download/v0.3.0/libnb-amd-v0.3.0.tar.gz"
+RELEASE_SHA="809d5b6ebb5c834a288a7aa005808a558117c31d2fb77e168d15bf21c991e35e"
 DONOR_SHA="a252c506ea7435d99839f8ae741908f8c19e2d67a445919146128eabe7fee9cb"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -74,7 +74,7 @@ command -v adb >/dev/null 2>&1 || die "adb is not on this host (PATH) -- install
 if [ -z "$TARBALL" ]; then
     # A tarball next to this script wins: that is the hand-over case, and it
     # works on a machine with no internet.
-    for cand in "$HERE/libnb-amd-v0.2.0.tar.gz" "$PWD/libnb-amd-v0.2.0.tar.gz"; do
+    for cand in "$HERE/libnb-amd-v0.3.0.tar.gz" "$PWD/libnb-amd-v0.3.0.tar.gz"; do
         if [ -f "$cand" ]; then
             TARBALL="$cand"
             break

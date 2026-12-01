@@ -1,7 +1,7 @@
 # libnb — AMD hot-swap bundle
 
 `libnb.so` is the native bridge on an x86_64 Android 17 device. It loads
-Intel's Houdini translator and **patches 27 bytes of it in memory** — 24 of
+Intel's Houdini translator and **patches 7 bytes of it in memory** — 4 of
 them to take out the translator's `"GenuineIntel"` check, so the translator
 also runs on an AMD CPU.
 
@@ -19,8 +19,8 @@ No rebuild, no reflash: the bundle hot-swaps the files into a running
 ## Install
 
 ```sh
-tar xzf libnb-amd-v0.2.0.tar.gz
-cd libnb-amd-v0.2.0
+tar xzf libnb-amd-v0.3.0.tar.gz
+cd libnb-amd-v0.3.0
 ./install.sh
 ```
 
@@ -35,14 +35,14 @@ step, not just the exit status.
 ./verify.sh
 ```
 
-It prints, for each of the 27 patch sites, the byte in the **file** (Intel's)
+It prints, for each of the 7 patch sites, the byte in the **file** (Intel's)
 and the byte in the **running zygote's memory** (patched):
 
 ```
     ok       @0x291357  file=01 (stock blob)  memory=10 (patched)
-    ok       @0x00291dc1  file=43 (stock blob)  memory=00 (patched)
+    ok       @0x00291d91  file=76 (stock blob)  memory=eb (patched)
     ...
-    ok       @0x004947d8  file=04 (stock blob)  memory=00 (patched)
+    ok       @0x004947af  file=74 (stock blob)  memory=eb (patched)
 OK: libnb is the bridge and the patch is in memory only
 ```
 
@@ -50,8 +50,8 @@ That disagreement is the proof: a blob patched on disk would show the same
 bytes in both places, and a shim that did not run would show Intel's bytes in
 memory too.
 
-The shim's own log line (`patch summary: 27 applied, 0 already present, 0
-failed, 27/27 verified live`) is a confirmation, not the evidence — it is
+The shim's own log line (`patch summary: 7 applied, 0 already present, 0
+failed, 7/7 verified live`) is a confirmation, not the evidence — it is
 written at boot and logcat's 256 KiB buffer overwrites it within a couple of
 minutes. `install.sh` captures it on the host into `logs/libnb-boot.log`.
 

@@ -24,6 +24,13 @@ A site whose expected byte is the same as its replacement byte is refused:
 the engine would read that as "already patched", write nothing, and report
 success.
 
+The four vendor-gate sites are checked further.  Each one is the conditional
+branch that skips over a GenuineIntel check, and the patch makes it an
+unconditional jump -- which skips the check only if the branch already points
+at the instruction the check falls through to.  That is read out of the blob
+here, so a new Intel build that moves the check fails the check instead of
+shipping a gate that is still in place.
+
 Defaults are the layout of a tree where the blob comes from
 https://github.com/SGNight/vendor_intel_proprietary_houdini :
     <tree>/vendor/houdini/lib64/libhoudini.so
@@ -45,6 +52,41 @@ SITE_RE = re.compile(
 BUILD_ID_RE = re.compile(r'BridgeBuildId\(\)\s*\{\s*return\s*"([0-9a-f]+)"', re.S)
 
 NT_GNU_BUILD_ID = 3
+
+# The vendor-gate sites are not "write this byte" like the others: each one
+# is the CONDITIONAL branch that skips over a GenuineIntel check, and the
+# patch turns that branch into an unconditional jump.  It only works if the
+# branch already points at the instruction the check FALLS THROUGH to --
+# otherwise the jump lands inside the check and the check still runs.  Both
+# facts are read out of the blob, so a new Intel build that moves anything
+# fails here instead of shipping a gate that is still in place.
+GATE_PREFIX = 'vnd_'
+VENDOR_IMMEDIATES = (b'Genu', b'ineI', b'ntel')
+
+
+def check_gate_site(vaddr, expect, replace, data):
+    """Return the problems with a vendor-gate site, empty list if it is fine."""
+    problems = []
+    if not 0x70 <= expect <= 0x7f:
+        problems.append(f'expected byte 0x{expect:02x} is not a short conditional jump')
+    if replace != 0xeb:
+        problems.append(f'replacement byte 0x{replace:02x} is not jmp rel8 (0xeb)')
+    if vaddr + 1 >= len(data):
+        return problems + ['the displacement byte is past the end of the blob']
+    disp = data[vaddr + 1]
+    target = vaddr + 2 + (disp - 256 if disp >= 0x80 else disp)
+    block = data[vaddr + 2:target]
+    for imm in VENDOR_IMMEDIATES:
+        if imm not in block:
+            problems.append(f'the vendor string {imm.decode()} is not in the skipped block')
+    last = block.rfind(b'\x0f\x85')
+    if last < 0:
+        problems.append('the skipped block holds no jnz rel32')
+    elif vaddr + 2 + last + 6 != target:
+        problems.append(
+            f'the branch points at 0x{target:x}, but the check ends at '
+            f'0x{vaddr + 2 + last + 6:x} -- the jump would land inside the check')
+    return problems
 
 
 def default_blob():
@@ -209,6 +251,14 @@ def main():
                   f'-- this is a different build, the patch table has to be redone',
                   file=sys.stderr)
             bad += 1
+
+        # The vendor-gate sites carry a promise beyond "this byte": the patch
+        # makes the branch unconditional, and that only skips the check if
+        # the branch pointed at the check's fall-through.
+        if name.startswith(GATE_PREFIX) and got in (e, r):
+            for problem in check_gate_site(o, e, r, data):
+                print(f'!! {name}: {problem}', file=sys.stderr)
+                bad += 1
 
     if bad:
         print(f'\n!! {bad} of {len(sites)} patch sites do not match the blob that ships.',

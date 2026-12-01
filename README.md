@@ -2,7 +2,7 @@
 
 `libnb` is the native bridge ART loads on an x86_64 Android 17 device that
 runs ARM64 apps through Intel Houdini. It loads the real translator
-(`libhoudini.so`), patches **27 bytes of it in memory**, and forwards every
+(`libhoudini.so`), patches **7 bytes of it in memory**, and forwards every
 ART callback to it.
 
 ```
@@ -42,10 +42,10 @@ the blob and the table disagree.
 ## The patches
 
 There are two groups. The **first three** are what makes the games run at
-all on an Intel host; the **other 24** remove the translator's Intel-only
+all on an Intel host; the **other 4** remove the translator's Intel-only
 CPU gate, so the same blob also runs on an AMD APU.
 
-All 27 are single bytes in `.text`, at the vaddr == file offset of the
+All 7 are single bytes in `.text`, at the vaddr == file offset of the
 first LOAD segment (the engine does not rely on that: it resolves vaddrs
 through the module's program headers).
 
@@ -54,7 +54,7 @@ through the module's program headers).
 | 1 | `0x291357` | `01` → `10` | pool-B workspace count, reset path: 1 → 16 |
 | 2 | `0x2917cc` | `01` → `10` | pool-B workspace count, gate function: 1 → 16 |
 | 3 | `0x445d11` | `02` → `ff` | shared-ring translation path made unreachable |
-| 4–27 | `0x291dc1` … `0x4947d8` | → `00` | the four `"GenuineIntel"` gates: each branch's `rel32` zeroed |
+| 4–7 | `0x291d91` … `0x4947af` | `76`/`74` → `eb` | the four `"GenuineIntel"` gates: each check's guard made unconditional |
 
 **1 + 2 — the pool-B workspace deadlock.** Houdini translates guest code in a
 *workspace* taken from a free-list bitmap. Pool A holds the translator's
@@ -90,7 +90,7 @@ compares against −1: `jae` is then taken only when the counter is
 `>= 0xffffffff`, i.e. never. One byte, and it also covers the indirect writer
 that a per-site patch cannot reach.
 
-**4–27 — the `"GenuineIntel"` gate.** The translator compares the host CPU's
+**4–7 — the `"GenuineIntel"` gate.** The translator compares the host CPU's
 vendor string against `"GenuineIntel"` in **four** places, and the binary
 contains no `"AuthenticAMD"` at all — no constant, no string. There is no AMD
 branch and no unknown-vendor branch.
@@ -117,17 +117,18 @@ call, not eventually. On a non-Intel CPU:
 * the two **pool initialisers** report an error and return early, leaving the
   pools uninitialised.
 
-The patch writes the `rel32` of each of the twelve branches to **zero**:
-`jnz $+0` jumps to the instruction immediately after it, which is exactly
-where the not-taken path goes, so the branch becomes a no-op and the
-comparison stops deciding anything. Only the non-zero displacement bytes are
-written, so each branch costs two single-byte edits — 24 bytes for the whole
-gate.
+Each of the four checks sits behind a two-byte conditional branch that
+skips over it, and **the guard's target is the instruction the check falls
+through to**. The patch writes `0xeb` (`jmp rel8`) over the guard's opcode:
+the displacement is untouched, so the target does not move, and the whole
+check is skipped. One byte per site — 4 bytes for the whole gate.
 
-**On an Intel host these 24 bytes are inert**: the comparison already
-matches there, so the branch was never taken, and the flags after the third
-`cmp` are the same either way. They exist for the AMD APU case only, and they
-change nothing about an Intel run.
+**On an Intel host these 4 bytes are inert**: the comparison already matches
+there, so the check was never going to fail, and nothing outside the check
+reads what it computes — the three registers `cpuid` filled are read only
+inside the check, and the counter/threshold pair each guard keeps in
+`.data` is touched only inside its own function. They exist for the AMD APU
+case only, and they change nothing about an Intel run.
 
 The full analysis — the census, the four sites, and the offline verification
 against the pristine donor — is in `docs/libhoudini/10-cpu-vendor-gate.md` in
@@ -314,9 +315,9 @@ tools/verify-on-device.sh
     ok       @0x291357  file=01 (stock blob)  memory=10 (patched)
     ok       @0x2917cc  file=01 (stock blob)  memory=10 (patched)
     ok       @0x445d11  file=02 (stock blob)  memory=ff (patched)
-    ok       @0x291dc1  file=43 (stock blob)  memory=00 (patched)
+    ok       @0x291d91  file=76 (stock blob)  memory=eb (patched)
     ...
-    ok       @0x4947d8  file=04 (stock blob)  memory=00 (patched)
+    ok       @0x4947af  file=74 (stock blob)  memory=eb (patched)
 ```
 
 And the shim's own log:
@@ -331,8 +332,8 @@ libnb: bridge build id 2747b95bd407148e139ca403d595f9f954561741 (Intel Houdini 1
 libnb: pool_b_reset   0x01 -> 0x10 at vaddr 0x291357 -- pool-B workspace count 1 -> 16 (the reset path)
 libnb: pool_b_init    0x01 -> 0x10 at vaddr 0x2917cc -- pool-B workspace count 1 -> 16 (the gate function)
 libnb: ring_path_test 0x02 -> 0xff at vaddr 0x445d11 -- shared-ring translation path made unreachable
-libnb: vnd_pool_ebx   0x43 -> 0x00 at vaddr 0x291dc1 -- GenuineIntel gate (pool init, EBX): branch neutralised
-libnb: patch summary: 27 applied, 0 already present, 0 failed, 27/27 verified live
+libnb: vnd_pool_guard 0x76 -> 0xeb at vaddr 0x291d91 -- GenuineIntel gate (pool init): the check is skipped
+libnb: patch summary: 7 applied, 0 already present, 0 failed, 7/7 verified live
 libnb: pool_b_count   = 0x0 (expected before initialize: 0x0)
 ```
 

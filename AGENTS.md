@@ -2,7 +2,7 @@
 
 `libnb` is a **native-bridge shim** for Intel Houdini 17 on Android 17 x86_64.
 ART loads it as the native bridge, it loads the real translator
-(`libhoudini.so`), patches **27 bytes of it in memory**, and forwards every
+(`libhoudini.so`), patches **7 bytes of it in memory**, and forwards every
 ART callback.
 
 This file is the guide for an AI agent working in this repo. The README is the
@@ -146,8 +146,10 @@ in the last clause.
   used. On a non-Intel CPU the CPU-feature library returns without
   publishing its feature bitmap and the tier dispatchers above it spin
   forever -- the translator hangs before it translates anything.
-  `src/houdini_17_39885_patches.cpp` neutralises all twelve branches by
-  writing each `jnz`'s `rel32` to zero (`jnz $+0` = the not-taken path).
+  `src/houdini_17_39885_patches.cpp` skips each check by making its
+  GUARD unconditional (`76`/`74` -> `eb`): the guard's target is the
+  address the check falls through to, so the jump lands where the check
+  would have landed.  One byte per site.
   Do not "fix" this by flipping the branch to `jz`: on INTEL the comparison
   IS equal, so `jz` would send the Intel host down the mismatch path. Do
   not rewrite the immediates to "AuthenticAMD" either -- that is
@@ -274,7 +276,7 @@ they live in `BoardConfig.mk`:
 
 ```sh
 tools/verify-on-device.sh          # file vs memory at the patch sites
-adb logcat -d -s libnb             # 27 sites applied, pool_b_count = 0x0
+adb logcat -d -s libnb             # 7 sites applied, pool_b_count = 0x0
 ```
 
 A green build is not evidence the patch is live. The evidence is the log line
