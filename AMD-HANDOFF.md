@@ -87,9 +87,9 @@ way, because the file-vs-memory comparison needs root.
 
 So the open question is binary and cheap to answer:
 
-* the `patch summary` says **`27 applied`** → the gate is gone and the
+* the `patch summary` says **`7 applied`** → the gate is gone and the
   translator is failing for a *different* reason (go to §7);
-* the `patch summary` says **`0 applied, 27 failed`** → the shim never
+* the `patch summary` says **`0 applied, 7 failed`** → the shim never
   patched, and the `error_print` lines next to it say why (wrong blob, failed
   `mprotect`, no program headers).
 
@@ -126,9 +126,11 @@ The release bundle (binaries + scripts) is at
 
 ## 5. The blocker, exactly
 
-Four code sites, twelve conditional branches. Each site does this:
+Four code sites, four guard branches, twelve vendor comparisons. Each
+site does this:
 
 ```asm
+    <guard>                     ; a conditional branch that skips the check
     cpuid                       ; leaf 0: EAX=max leaf, EBX/ECX/EDX = vendor string
     cmp  ebx, 0x756E6547        ; "Genu"
     jnz  <mismatch>             ; <-- one branch per register
@@ -136,7 +138,12 @@ Four code sites, twelve conditional branches. Each site does this:
     jnz  <mismatch>
     cmp  ecx, 0x6C65746E        ; "ntel"
     jnz  <mismatch>
+    <the check falls through to here>
 ```
+
+The guard's target is that last address: **the instruction the check falls
+through to**. So making the guard unconditional skips the whole check and
+lands exactly where the check would have landed.
 
 `0x756E6547` / `0x49656E69` / `0x6C65746E` are `"Genu"` / `"ineI"` / `"ntel"`.
 A byte-level sweep of the whole `.text` found exactly **4** hits of each and
@@ -203,55 +210,59 @@ Measured, not assumed — this is why removing the gate is worth doing:
 
 ## 6. The patch
 
-### Method: neutralise the branch, do not rewrite the comparison
+### Method: make the guard unconditional, do not rewrite the comparison
 
-Each of the twelve branches is a 6-byte `jnz rel32` (`0F 85`), and the `rel32`
-is always small enough that **its high two bytes are already `00 00`**. Zeroing
-the low two bytes makes the displacement exactly `0`, i.e. `jnz $+0` — the
-instruction falls through to the next one, which is the *not-taken* path.
+Each of the four checks sits behind a two-byte conditional branch — a `jcc rel8` — that
+skips over it, and **the guard's target is the instruction the check falls
+through to**. Writing `0xeb` (`jmp rel8`) over the guard's opcode turns it into
+an unconditional jump: the displacement is untouched, so the target does not
+move, and the whole check is skipped. **One byte per site, four bytes for the
+whole gate.**
 
 This is the safest possible edit, and the reasons matter:
 
-* it is **flag-neutral**. The flags the comparison set are dead by the time
-  the next instruction runs: after each neutralised `jnz` comes a fresh
-  `cmp` / `lea` / `cpuid`, and the first conditional read of the flags always
-  follows a fresh `test`. The translator's own flag-sensitive code is
-  unaffected.
+* it is **flag-neutral**. The instruction the guard jumps to is a fresh
+  `cmp` / `lea` / `mov`, so the flags the guard left behind are dead before
+  anything reads them. The translator's own flag-sensitive code is unaffected.
 * it is **control-flow-neutral on Intel**. On an Intel CPU the comparison
-  *succeeds*, so the `jnz` was never taken and never will be. The patch changes
-  nothing at all. It is not a behaviour change on the reference machine — it is
-  measured to be inert there.
+  *succeeds*, so the check was never going to fail — and nothing outside the
+  check reads what it computes: the three registers `cpuid` filled are read only
+  inside the check block, and the counter/threshold pair each guard keeps in
+  `.data` is read and written only inside its own function. The patch changes
+  nothing at all on the reference machine — it is measured to be inert there.
 * it is **vendor-agnostic**. It does not compare against `"AuthenticAMD"`, so
   it does not care what the vendor string actually is.
 
-**Rejected alternatives, and why:** flipping the branch to `jz` breaks Intel
-(it would take the mismatch path on every Intel machine); NOPping the opcode
-leaves the `test eax,[rbp+disp32]` behind; rewriting the immediates to
-`"AuthenticAMD"` is vendor-specific and would break every other CPU; NOPping
-six bytes at each site is 72 bytes instead of 24.
+**Rejected alternatives, and why:** flipping the vendor branches to `jz` breaks
+Intel (they would take the mismatch path on every Intel machine); NOPping a
+vendor opcode leaves the `test eax,[rbp+disp32]` behind; rewriting the
+immediates to `"AuthenticAMD"` is vendor-specific and would break every other CPU;
+NOPping six bytes at each of the twelve vendor branches is 72 bytes instead
+of 4. Zeroing the `rel32` of the twelve vendor branches — the patch this one
+replaces — is the same effect in 24 bytes, and it leaves the check itself
+running.
 
-### The twelve branches, with their bytes
+### The four guards, with their bytes
 
-The `rel32` column is the displacement relative to the **next** instruction
-(`jnz_addr + 6`). `patch` lists the two bytes to zero.
+`disp` is the displacement of the guard's own `jcc rel8`; the target column is
+where the branch goes, which is the address the check falls through to. The
+patch is the guard's opcode: `0xeb` turns `jbe`/`je` into `jmp`, and the
+displacement is not touched, so the target does not move.
 
-| # | site | `jnz` @ | bytes | `rel32` | → target | patch (vaddr) | patch bytes |
+| # | site | guard @ | bytes | `disp` | → target | patch (vaddr) | patch byte |
 |---|---|---|---|---|---|---|---|
-| 1 | pool bring-up | `0x291DBF` | `0f 85 43 02 00 00` | `0x00000243` | `0x292008` | `0x00291DC1` `0x00291DC2` | `43`→`00`, `02`→`00` |
-| 1 | pool bring-up | `0x291DCB` | `0f 85 37 02 00 00` | `0x00000237` | `0x292008` | `0x00291DCD` `0x00291DCE` | `37`→`00`, `02`→`00` |
-| 1 | pool bring-up | `0x291DD7` | `0f 85 2b 02 00 00` | `0x0000022B` | `0x292008` | `0x00291DD9` `0x00291DDA` | `2b`→`00`, `02`→`00` |
-| 2 | per-CPU pool | `0x292B95` | `0f 85 8e 02 00 00` | `0x0000028E` | `0x292E29` | `0x00292B97` `0x00292B98` | `8e`→`00`, `02`→`00` |
-| 2 | per-CPU pool | `0x292BA1` | `0f 85 82 02 00 00` | `0x00000282` | `0x292E29` | `0x00292BA3` `0x00292BA4` | `82`→`00`, `02`→`00` |
-| 2 | per-CPU pool | `0x292BAD` | `0f 85 76 02 00 00` | `0x00000276` | `0x292E29` | `0x00292BAF` `0x00292BB0` | `76`→`00`, `02`→`00` |
-| 3 | dispatcher | `0x445BD1` | `0f 85 16 0b 00 00` | `0x00000B16` | `0x4466ED` | `0x00445BD3` `0x00445BD4` | `16`→`00`, `0b`→`00` |
-| 3 | dispatcher | `0x445BDD` | `0f 85 0a 0b 00 00` | `0x00000B0A` | `0x4466ED` | `0x00445BDF` `0x00445BE0` | `0a`→`00`, `0b`→`00` |
-| 3 | dispatcher | `0x445BE9` | `0f 85 fe 0a 00 00` | `0x00000AFE` | `0x4466ED` | `0x00445BEB` `0x00445BEC` | `fe`→`00`, `0a`→`00` |
-| 4 | feature library | `0x4947B9` | `0f 85 15 05 00 00` | `0x00000515` | `0x494CD4` | `0x004947BB` `0x004947BC` | `15`→`00`, `05`→`00` |
-| 4 | feature library | `0x4947C7` | `0f 85 07 05 00 00` | `0x00000507` | `0x494CD4` | `0x004947C9` `0x004947CA` | `07`→`00`, `05`→`00` |
-| 4 | feature library | `0x4947D5` | `0f 85 f9 04 00 00` | `0x000004F9` | `0x494CD4` | `0x004947D7` `0x004947D8` | `f9`→`00`, `04`→`00` |
+| 1 | pool bring-up | `0x291D91` | `76 4a` | `+0x4A` | `0x291DDD` | `0x00291D91` | `76`→`eb` |
+| 2 | per-CPU pool | `0x292B67` | `76 4a` | `+0x4A` | `0x292BB3` | `0x00292B67` | `76`→`eb` |
+| 3 | dispatcher | `0x445BA3` | `76 4a` | `+0x4A` | `0x445BEF` | `0x00445BA3` | `76`→`eb` |
+| 4 | feature library | `0x4947AF` | `74 2a` | `+0x2A` | `0x4947DB` | `0x004947AF` | `74`→`eb` |
 
-All twelve `rel32` values were recomputed from `target - (jnz_addr + 6)` and
-match the bytes in the file exactly. **24 bytes in total.**
+All four targets were recomputed from the blob, and each one is the address
+the check falls through to — which is what makes the unconditional jump land
+where the check would have landed. ```tools/check-patches.py```
+re-derives this from the blob on every run, so a new Intel build that moves
+the check fails the check instead of shipping a gate that is still in place.
+
+**4 bytes in total.**
 
 ### Three further sites (not the vendor gate)
 
@@ -268,7 +279,7 @@ is a different build" from "the shim is this build".
 The patched byte is the **last byte of the instruction**, i.e. the low byte of
 the immediate — not the opcode. Getting that wrong corrupts the instruction.
 
-**27 sites total: 24 vendor-gate bytes + 3 pool/ring bytes.**
+**7 sites total: 4 vendor-gate bytes + 3 pool/ring bytes.**
 
 ### The site list as data
 
@@ -279,30 +290,10 @@ This is the exact list the shipped bundle carries as `patch-sites.txt`
 0x291357 01 10
 0x2917cc 01 10
 0x445d11 02 ff
-0x00291dc1 43 00
-0x00291dc2 02 00
-0x00291dcd 37 00
-0x00291dce 02 00
-0x00291dd9 2b 00
-0x00291dda 02 00
-0x00292b97 8e 00
-0x00292b98 02 00
-0x00292ba3 82 00
-0x00292ba4 02 00
-0x00292baf 76 00
-0x00292bb0 02 00
-0x00445bd3 16 00
-0x00445bd4 0b 00
-0x00445bdf 0a 00
-0x00445be0 0b 00
-0x00445beb fe 00
-0x00445bec 0a 00
-0x004947bb 15 00
-0x004947bc 05 00
-0x004947c9 07 00
-0x004947ca 05 00
-0x004947d7 f9 00
-0x004947d8 04 00
+0x00291d91 76 eb
+0x00292b67 76 eb
+0x00445ba3 76 eb
+0x004947af 74 eb
 ```
 
 **`vaddr` is a virtual address, not a file offset.** For *this* blob the first
@@ -370,7 +361,7 @@ The two lines that matter, in this order:
 **a) the boot log** (host side, `$WORK/logs/libnb-boot.log`):
 
 ```
-I libnb : patch summary: 27 applied, 0 already present, 0 failed, 27/27 verified live
+I libnb : patch summary: 7 applied, 0 already present, 0 failed, 7/7 verified live
 I libnb : pool_b_count   = 0x0 (expected before initialize: 0x0)
 ```
 
@@ -379,10 +370,10 @@ initializer, so a non-zero value here means the pool was sized by the
 *unpatched* code before the patch was applied, and the patched byte never
 governed the pool size. That shows up later as a pool-B deadlock.
 
-**b) the file-vs-memory comparison** (the primary evidence, 27 lines):
+**b) the file-vs-memory comparison** (the primary evidence, 7 lines):
 
 ```
-    ok       @0x00291dc1  file=43 (stock blob)  memory=00 (patched)
+    ok       @0x00291d91  file=76 (stock blob)  memory=eb (patched)
     ...
 OK: libnb is the bridge and the patch is in memory only
 ```
@@ -392,7 +383,7 @@ MEMORY the zygote has mapped is patched. A statically patched blob cannot show
 that difference — its file and its mapping are the same bytes. A shim that did
 not run cannot show it either — the mapping holds the stock bytes.
 
-### Step 4 — if the summary says `0 applied, 27 failed`
+### Step 4 — if the summary says `0 applied, 7 failed`
 
 Read the `error_print` lines that come with it. There are only three possible
 messages:
@@ -403,7 +394,7 @@ messages:
 | `mprotect(…) failed: …` | the page could not be made writable | SELinux or a hardened loader; check `dmesg` for avc denials on `mprotect` |
 | `no program headers for the bridge at 0x… -- nothing patched` | the engine could not find the module | the translator was loaded from somewhere unexpected; check `/proc/<pid>/maps` |
 
-### Step 5 — if the summary says `27 applied` but the translator still fails
+### Step 5 — if the summary says `7 applied` but the translator still fails
 
 Then the vendor gate is **gone** and the failure is something else. The
 translator's own error is the lead:
@@ -419,7 +410,7 @@ Collect `logcat -b all -v threadtime` and `dmesg` and look for:
   at the vendor gate.
 * a **hang** instead of an error: the translator is spinning in
   CPU-feature detection (`xmmword_9F9C90` never published). Check whether the
-  patch summary really said `27 applied` — if it did, the spin has another
+  patch summary really said `7 applied` — if it did, the spin has another
   cause and the feature library's success path needs a look.
 
 ### Step 6 — prove translation actually works
@@ -495,7 +486,7 @@ Whatever the outcome, these are the artefacts that make it diagnosable:
 
 1. the **`patch summary`** line and the `error_print` lines around it, from
    the host-side boot log;
-2. the **file-vs-memory comparison** output (27 lines);
+2. the **file-vs-memory comparison** output (7 lines);
 3. `logcat -b all -v threadtime` and `dmesg` from a run that fails;
 4. `cat /proc/cpuinfo`;
 5. the digests of the three files on the device.

@@ -66,7 +66,7 @@
  * matters is whether the ring PATH is taken, not what the counter says.
  *
  * ---------------------------------------------------------------------------
- * 4.  the GenuineIntel gate: 24 bytes, and the port's AMD support
+ * 4.  the GenuineIntel gate: 4 bytes, and the port's AMD support
  * ---------------------------------------------------------------------------
  * The translator compares the host CPU's vendor string against "GenuineIntel"
  * in FOUR places, and the binary contains no "AuthenticAMD" at all -- not as a
@@ -83,12 +83,11 @@
  *     cmp  ecx, 0x6C65746E      ; "ntel"
  *     jne  <mismatch>
  *
- * Three of the four sites are wrapped in a self-decaying counter whose
+ * Three of the four sites sit behind a self-decaying counter whose
  * counter/threshold pair lives in .data, PRE-INITIALISED TO 10 -- so the
  * check runs on the very FIRST call (++counter > threshold is 11 > 10), not
  * eventually.  The fourth has an escape hatch (the vendor compares are
- * skipped when the caller's first argument is zero) and the only caller
- * passes zero, so the hatch is never used.
+ * skipped when the caller's first argument is zero).
  *
  * On a non-Intel CPU the four sites fail like this:
  *
@@ -100,21 +99,40 @@
  *   - the two pool initialisers report an error and return early, leaving the
  *     pools uninitialised.
  *
- * THE PATCH.  Each of the twelve branches is a `jnz rel32` (0F 85).  Writing
- * the rel32 to ZERO turns it into `jnz $+0`, which jumps to the instruction
- * immediately after it -- exactly where the not-taken path goes.  The branch
- * becomes a no-op, the comparison stops deciding anything, and the "Intel"
- * path is taken unconditionally, on whatever CPU the host has.
+ * THE PATCH.  Each of the four checks sits behind a two-byte CONDITIONAL
+ * branch that skips over it:
  *
- * Only the NON-ZERO displacement bytes need to be written, so each branch
- * costs exactly two single-byte edits: 24 bytes for the whole gate.
+ *     0x291d91  76 4a   jbe 0x291ddd   ; <- site 1's guard
+ *     0x292b67  76 4a   jbe 0x292bb3   ; <- site 2's guard
+ *     0x445ba3  76 4a   jbe 0x445bef   ; <- site 3's guard
+ *     0x4947af  74 2a   je  0x4947db   ; <- site 4's guard
+ *
+ * and each guard's target is the very instruction the check FALLS THROUGH
+ * to -- the same address the three `jne`s end at.  So the whole check is
+ * skipped by making its guard unconditional: 0x76/0x74 -> 0xeb turns
+ * `jbe`/`je` into `jmp`, and the displacement is untouched, so the target
+ * does not move.  ONE BYTE PER SITE, FOUR BYTES FOR THE WHOLE GATE.
+ *
+ * (The obvious patch -- zeroing the rel32 of the twelve `jne`s so each
+ * becomes `jnz $+0` -- is the same effect in 24 bytes, and it leaves the
+ * check itself running.)
+ *
+ * What the skipped code does not touch:
+ *   - `cpuid` leaf 0 has no side effects, and at sites 1-3 its result is
+ *     dead outside the check: the three registers are read only inside the
+ *     check block.  Site 4's guard sits AFTER its cpuid, so only the three
+ *     compares are skipped there and the max-leaf check above still runs.
+ *   - the counter/threshold pair each guard keeps in .data
+ *     (0x67bbac/0x67bbb0, 0x67bc00/0x67bc04, 0x674670/0x674674) is read and
+ *     written only inside its own function, so a counter that is no longer
+ *     reset changes nothing anybody can observe.
  *
  * On an Intel host the patch is INERT: the comparison already matches there,
- * so the branch was never taken, and the flags after the third `cmp` are the
- * same whether the branch is taken or not.  Nothing about an Intel run
- * changes.  The patch exists for the AMD APU case only.
+ * so the check was never going to fail, and nothing outside the check reads
+ * what it computes.  Nothing about an Intel run changes.  The patch exists
+ * for the AMD APU case only.
  *
- * The four alternatives were considered and rejected:
+ * The alternatives were considered and rejected:
  *   - flipping `jnz` to `jz` inverts the sense: on INTEL the comparison IS
  *     equal, so `jz` would be taken and the Intel host would take the
  *     mismatch path.  It breaks the port as it stands today.
@@ -124,7 +142,7 @@
  *   - rewriting the `cmp` immediates to "AuthenticAMD" makes the patch
  *     vendor-specific: it would work on AMD and break the port on Intel.
  *   - NOPping all six bytes of each `jnz` is the same effect in 72 bytes
- *     instead of 24.
+ *     instead of 4.
  *
  * The evidence, the census and the offline verification are in
  * docs/libhoudini/10-cpu-vendor-gate.md in the port's tree.
@@ -147,69 +165,19 @@ const PatchSite kHoudini17Sites[] = {
     {0x445d11, 0x02, 0xff, "ring_path_test",
      "shared-ring translation path made unreachable (compare against -1)"},
 
-    // --- the GenuineIntel gate, site 1 of 4: pool bring-up (sub_291CF0) ---
-    // The mismatch target is 0x292008; the three branches are the EBX, EDX
-    // and ECX halves of the vendor string.
-    {0x00291dc1, 0x43, 0x00, "vnd_pool_ebx",
-     "GenuineIntel gate (pool init, EBX): branch neutralised"},
-    {0x00291dc2, 0x02, 0x00, "vnd_pool_ebx",
-     "GenuineIntel gate (pool init, EBX): branch neutralised"},
-    {0x00291dcd, 0x37, 0x00, "vnd_pool_edx",
-     "GenuineIntel gate (pool init, EDX): branch neutralised"},
-    {0x00291dce, 0x02, 0x00, "vnd_pool_edx",
-     "GenuineIntel gate (pool init, EDX): branch neutralised"},
-    {0x00291dd9, 0x2b, 0x00, "vnd_pool_ecx",
-     "GenuineIntel gate (pool init, ECX): branch neutralised"},
-    {0x00291dda, 0x02, 0x00, "vnd_pool_ecx",
-     "GenuineIntel gate (pool init, ECX): branch neutralised"},
-
-    // --- site 2 of 4: per-CPU pool init (sub_292B40) ---
-    // The mismatch target is 0x292E29.
-    {0x00292b97, 0x8e, 0x00, "vnd_cpu_ebx",
-     "GenuineIntel gate (per-CPU pool init, EBX): branch neutralised"},
-    {0x00292b98, 0x02, 0x00, "vnd_cpu_ebx",
-     "GenuineIntel gate (per-CPU pool init, EBX): branch neutralised"},
-    {0x00292ba3, 0x82, 0x00, "vnd_cpu_edx",
-     "GenuineIntel gate (per-CPU pool init, EDX): branch neutralised"},
-    {0x00292ba4, 0x02, 0x00, "vnd_cpu_edx",
-     "GenuineIntel gate (per-CPU pool init, EDX): branch neutralised"},
-    {0x00292baf, 0x76, 0x00, "vnd_cpu_ecx",
-     "GenuineIntel gate (per-CPU pool init, ECX): branch neutralised"},
-    {0x00292bb0, 0x02, 0x00, "vnd_cpu_ecx",
-     "GenuineIntel gate (per-CPU pool init, ECX): branch neutralised"},
-
-    // --- site 3 of 4: the translation dispatcher (sub_445B70) ---
-    // The mismatch target is 0x4466ED.  This is the one that traps: the
-    // mismatch path reports an error and ends in a jump to itself.
-    {0x00445bd3, 0x16, 0x00, "vnd_disp_ebx",
-     "GenuineIntel gate (dispatcher, EBX): branch neutralised"},
-    {0x00445bd4, 0x0b, 0x00, "vnd_disp_ebx",
-     "GenuineIntel gate (dispatcher, EBX): branch neutralised"},
-    {0x00445bdf, 0x0a, 0x00, "vnd_disp_edx",
-     "GenuineIntel gate (dispatcher, EDX): branch neutralised"},
-    {0x00445be0, 0x0b, 0x00, "vnd_disp_edx",
-     "GenuineIntel gate (dispatcher, EDX): branch neutralised"},
-    {0x00445beb, 0xfe, 0x00, "vnd_disp_ecx",
-     "GenuineIntel gate (dispatcher, ECX): branch neutralised"},
-    {0x00445bec, 0x0a, 0x00, "vnd_disp_ecx",
-     "GenuineIntel gate (dispatcher, ECX): branch neutralised"},
-
-    // --- site 4 of 4: the CPU-feature library (sub_4946B1) ---
-    // The mismatch target is 0x494CD4.  This is the one that hangs: the
-    // library returns without publishing its feature bitmap, and the two tier
-    // dispatchers above it spin forever waiting for it.
-    {0x004947bb, 0x15, 0x00, "vnd_feat_ebx",
-     "GenuineIntel gate (cpu feature library, EBX): branch neutralised"},
-    {0x004947bc, 0x05, 0x00, "vnd_feat_ebx",
-     "GenuineIntel gate (cpu feature library, EBX): branch neutralised"},
-    {0x004947c9, 0x07, 0x00, "vnd_feat_edx",
-     "GenuineIntel gate (cpu feature library, EDX): branch neutralised"},
-    {0x004947ca, 0x05, 0x00, "vnd_feat_edx",
-     "GenuineIntel gate (cpu feature library, EDX): branch neutralised"},
-    {0x004947d7, 0xf9, 0x00, "vnd_feat_ecx",
-     "GenuineIntel gate (cpu feature library, ECX): branch neutralised"},
-    {0x004947d8, 0x04, 0x00, "vnd_feat_ecx",
-     "GenuineIntel gate (cpu feature library, ECX): branch neutralised"},
+    // --- the GenuineIntel gate: four sites, one byte each ---
+    // Each of these is the two-byte CONDITIONAL branch that skips over a
+    // vendor check, and each one's target is the instruction the check falls
+    // through to.  Making the branch unconditional (0x76/0x74 -> 0xeb) skips
+    // the check and leaves the target where it was.
+    {0x00291d91, 0x76, 0xeb, "vnd_pool_guard",
+     "GenuineIntel gate (pool init): the check is skipped"},
+    {0x00292b67, 0x76, 0xeb, "vnd_cpu_guard",
+     "GenuineIntel gate (per-CPU pool init): the check is skipped"},
+    {0x00445ba3, 0x76, 0xeb, "vnd_disp_guard",
+     "GenuineIntel gate (dispatcher): the check is skipped"},
+    {0x004947af, 0x74, 0xeb, "vnd_feat_guard",
+     "GenuineIntel gate (cpu feature library): the compares are skipped"},
 };
 
 // The pool-B count itself, 0x87aedc.  It lives in .bss, so it reads 0 until

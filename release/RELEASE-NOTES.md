@@ -2,7 +2,7 @@
 
 Intel's Houdini translator refuses to run unless the CPU says
 `"GenuineIntel"`. This release takes that check out: the native bridge
-(`libnb.so`) patches 24 bytes of the translator **in memory** — the file on
+(`libnb.so`) patches 4 bytes of the translator **in memory** — the file on
 disk keeps Intel's bytes — so the translator runs on an AMD CPU.
 
 ## Use it
@@ -21,7 +21,7 @@ Or from the bundle:
 tar xzf libnb-amd-v0.2.0.tar.gz
 cd libnb-amd-v0.2.0
 ./install.sh        # install and reboot
-./verify.sh         # expect 27/27
+./verify.sh         # expect 7/7
 ./collect-logs.sh   # if it fails, send the tarball back
 ./rollback.sh       # undo
 ```
